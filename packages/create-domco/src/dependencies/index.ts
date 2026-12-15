@@ -8,7 +8,7 @@ export const getDependencies = () => {
 
 		// framework
 		hono: "4.0.0",
-		ovr: "6.0.0",
+		ovr: "7.0.0",
 		h3: "2.0.1-rc.26",
 		elysia: "1.0.0",
 		elysiaHtml: "1.0.0",

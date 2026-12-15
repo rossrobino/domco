@@ -11,12 +11,13 @@ const getTemplateFiles: GetTemplateFile = (options) => {
 	let content: string;
 
 	if (framework === "ovr") {
-		content = `import * as script from "client:script";
+		content = `/** @jsxImportSource ovr */
+import * as script from "client:script";
 import { App, Render, Route } from "ovr";
 
 const app = new App();
 
-const page = Route.get("/", () => {
+const page = Route.get("/").use(() => {
 	return (
 		${htmlTemplate(options)}
 	);
