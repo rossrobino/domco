@@ -1,5 +1,12 @@
 # create-domco
 
+## 5.0.2
+
+### Patch Changes
+
+- f853374: Generate ovr starters with ovr 7, chained routes, and Render.raw for domco client tags.
+- 9cafecf: Generate projects with Hono 5, stable H3 and Remix releases, and the Cloudflare 3 adapter. Serve H3 pages as HTML, use Remix's stable router imports, and select the mono-jsx runtime explicitly for Vite.
+
 ## 5.0.1
 
 ### Patch Changes
