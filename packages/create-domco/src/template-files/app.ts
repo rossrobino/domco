@@ -39,11 +39,11 @@ export default app;
 `;
 	} else if (framework === "h3") {
 		content = `import * as page from "client:page";
-import { H3 } from "h3";
+import { H3, html, raw } from "h3";
 
 const app = new H3();
 
-app.get("/", () => page.html);
+app.get("/", () => html(raw(page.html)));
 
 export default app;
 `;
@@ -59,7 +59,8 @@ app.use(html()).get("/", () => page.html);
 export default app;
 `;
 	} else if (framework === "mono-jsx") {
-		content = `import * as script from "client:script";
+		content = `/** @jsxImportSource mono-jsx */
+import * as script from "client:script";
 
 export default {
 	fetch() {
@@ -71,8 +72,8 @@ export default {
 `;
 	} else if (framework === "remix") {
 		content = `import * as page from "client:page";
-import { createRouter } from "remix/fetch-router";
-import { createRoutes } from "remix/fetch-router/routes";
+import { createRouter } from "remix/router";
+import { createRoutes } from "remix/routes";
 import { createHtmlResponse } from "remix/response/html";
 
 const routes = createRoutes({ home: "/" });

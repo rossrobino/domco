@@ -7,16 +7,16 @@ export const getDependencies = () => {
 		vite: "8.0.0",
 
 		// framework
-		hono: "4.0.0",
+		hono: "5.0.0",
 		ovr: "7.0.0",
-		h3: "2.0.1-rc.26",
+		h3: "2.1.1",
 		elysia: "1.0.0",
 		elysiaHtml: "1.0.0",
 		"mono-jsx": "0.9.0", // minor since pre v1
-		remix: "3.0.0-beta.5",
+		remix: "3.0.0",
 
 		// adapter
-		cloudflare: "2.0.0",
+		cloudflare: "3.0.0",
 		vercel: "3.0.0",
 
 		// extras
