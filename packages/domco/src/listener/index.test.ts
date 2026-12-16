@@ -79,6 +79,16 @@ const call = (
 		},
 	);
 
+/** A response body stream, and a promise that resolves when it's cancelled. */
+const cancellableBody = () => {
+	let cancel = () => {};
+	const cancelled = new Promise<void>((resolve) => (cancel = resolve));
+	return {
+		body: new ReadableStream<Uint8Array>({ cancel: () => cancel() }),
+		cancelled,
+	};
+};
+
 const within = async <T>(promise: Promise<T>) => {
 	let timer: NodeJS.Timeout | undefined;
 
@@ -209,6 +219,115 @@ describe("nodeListener", () => {
 		expect(error).toBeInstanceOf(DOMException);
 		if (!(error instanceof DOMException)) throw error;
 		expect(error.name).toBe("AbortError");
+	});
+
+	test("cancels a response body that arrives after the client disconnects", async () => {
+		const { body, cancelled } = cancellableBody();
+		let capture = (_request: Request) => {};
+		const captured = new Promise<Request>((resolve) => (capture = resolve));
+		const port = await start(
+			nodeListener(
+				(request) =>
+					new Promise<Response>((resolve) => {
+						capture(request);
+						request.signal.addEventListener(
+							"abort",
+							() => resolve(new Response(body)),
+							{ once: true },
+						);
+					}),
+			),
+		);
+
+		const client = sendRequest({ host: "127.0.0.1", port, path: "/" });
+		client.on("error", () => {});
+		client.end();
+		await within(captured);
+		client.destroy();
+
+		await within(cancelled);
+	});
+
+	test("cancels an error response body that arrives after the client disconnects", async () => {
+		const { body, cancelled } = cancellableBody();
+		let disconnect = () => {};
+		const disconnected = new Promise<void>((resolve) => (disconnect = resolve));
+		let errored = () => {};
+		const onErrorCalled = new Promise<void>((resolve) => (errored = resolve));
+		const port = await start(
+			nodeListener(
+				() => {
+					throw new Error("app failed");
+				},
+				{
+					onError: async () => {
+						errored();
+						await disconnected;
+						// let the listener see the closed connection
+						await new Promise((resolve) => setTimeout(resolve, 50));
+						return new Response(body, { status: 500 });
+					},
+				},
+			),
+		);
+
+		const client = sendRequest({ host: "127.0.0.1", port, path: "/" });
+		client.on("error", () => {});
+		client.end();
+		await within(onErrorCalled);
+		client.destroy();
+		disconnect();
+
+		await within(cancelled);
+	});
+
+	test("cancels the response body when Node rejects a header", async () => {
+		const { body, cancelled } = cancellableBody();
+		const port = await start(
+			nodeListener(
+				() => new Response(body, { headers: { "X-Test": "\u007f" } }),
+				{ onError: () => new Response("Fallback", { status: 500 }) },
+			),
+		);
+
+		const response = await within(call(port));
+
+		expect(response.body).toBe("Fallback");
+		await within(cancelled);
+	});
+
+	test("survives the client disconnecting after the app cancels the request body", async () => {
+		let cancelledBody = () => {};
+		const bodyCancelled = new Promise<void>(
+			(resolve) => (cancelledBody = resolve),
+		);
+		const port = await start(
+			nodeListener(async (request) => {
+				if (request.method === "POST") {
+					const reader = request.body!.getReader();
+					await reader.read();
+					await reader.cancel();
+					cancelledBody();
+				}
+				return new Response("ok");
+			}),
+		);
+
+		const client = sendRequest({
+			host: "127.0.0.1",
+			port,
+			path: "/",
+			method: "POST",
+			headers: { "Content-Length": 100 },
+		});
+		client.on("error", () => {});
+		client.write("partial");
+		await within(bodyCancelled);
+		client.destroy();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+
+		// the server is still up
+		expect((await within(call(port))).body).toBe("ok");
 	});
 
 	test("does not abort the Request after a normal response", async () => {
@@ -496,6 +615,56 @@ describe("nodeListener over HTTP/2", () => {
 		const response = await within(callHttp2(session));
 
 		expect(response).toEqual({ body: "ab", status: 200 });
+	});
+
+	test("aborts the Request when the client closes the stream", async () => {
+		let capture = (_request: Request) => {};
+		const captured = new Promise<Request>((resolve) => (capture = resolve));
+		const session = await startHttp2(
+			nodeListener((request) => {
+				capture(request);
+				return new Promise<Response>(() => {});
+			}),
+		);
+
+		const stream = session.request({ ":method": "GET", ":path": "/" });
+		stream.on("error", () => {});
+		stream.end();
+		const request = await within(captured);
+		const aborted = new Promise<void>((resolve) =>
+			request.signal.addEventListener("abort", () => resolve(), { once: true }),
+		);
+		stream.close();
+
+		await within(aborted);
+		expect(request.signal.aborted).toBe(true);
+	});
+
+	test("cancels a response body that arrives after the stream closes", async () => {
+		const { body, cancelled } = cancellableBody();
+		let capture = (_request: Request) => {};
+		const captured = new Promise<Request>((resolve) => (capture = resolve));
+		const session = await startHttp2(
+			nodeListener(
+				(request) =>
+					new Promise<Response>((resolve) => {
+						capture(request);
+						request.signal.addEventListener(
+							"abort",
+							() => resolve(new Response(body)),
+							{ once: true },
+						);
+					}),
+			),
+		);
+
+		const stream = session.request({ ":method": "GET", ":path": "/" });
+		stream.on("error", () => {});
+		stream.end();
+		await within(captured);
+		stream.close();
+
+		await within(cancelled);
 	});
 
 	test("does not pass a status message to writeHead", async () => {

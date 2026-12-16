@@ -82,11 +82,14 @@ export const nodeListener = (
 				fetchInfo(req, request.headers, options?.ipHeader),
 			);
 
-			if (request.signal.aborted || res.destroyed) return;
+			if (request.signal.aborted || isClosed(res)) {
+				discard(web);
+				return;
+			}
 
 			setResponse(res, web, options?.onStreamError);
 		} catch (error) {
-			if (request?.signal.aborted || res.destroyed) return;
+			if (request?.signal.aborted || isClosed(res)) return;
 
 			let web: Response | void;
 			try {
@@ -96,7 +99,12 @@ export const nodeListener = (
 			}
 
 			// The user handled the error, for example by calling Vite's `next(error)`.
-			if (!web || request?.signal.aborted || res.destroyed) return;
+			if (!web) return;
+
+			if (request?.signal.aborted || isClosed(res)) {
+				discard(web);
+				return;
+			}
 
 			try {
 				setResponse(res, web, options?.onStreamError);
@@ -149,9 +157,15 @@ const setResponse = (
 		);
 	}
 
-	// HTTP/2 has no status message, and Node warns when one is passed.
-	if (isHttp2(res)) res.writeHead(web.status, headers);
-	else res.writeHead(web.status, web.statusText, headers);
+	try {
+		// HTTP/2 has no status message, and Node warns when one is passed.
+		if (isHttp2(res)) res.writeHead(web.status, headers);
+		else res.writeHead(web.status, web.statusText, headers);
+	} catch (error) {
+		// for example an invalid header: the body will never be sent
+		discard(web);
+		throw error;
+	}
 
 	if (res.req.method === "HEAD") {
 		if (web.body && !web.body.locked) web.body.cancel().catch(() => {});
@@ -166,8 +180,8 @@ const setResponse = (
 
 	const reader = web.body.getReader();
 
-	if (res.destroyed) {
-		reader.cancel();
+	if (isClosed(res)) {
+		reader.cancel().catch(() => {});
 		return;
 	}
 
@@ -207,6 +221,29 @@ const setResponse = (
 	};
 
 	void next();
+};
+
+/**
+ * Cancels a response body that will never be sent, so the stream and whatever
+ * feeds it, such as a file or a database cursor, are released.
+ *
+ * @param web response the app returned
+ */
+const discard = (web: Response) => {
+	if (web.body && !web.body.locked) web.body.cancel().catch(() => {});
+};
+
+/**
+ * Node's HTTP/2 responses have no `destroyed`, so check their stream too.
+ *
+ * @param res Node response
+ * @returns whether the connection or stream is already closed
+ */
+const isClosed = (res: ServerResponse) => {
+	if (res.destroyed) return true;
+	if (!isHttp2(res)) return false;
+	const stream = (res.req as unknown as Http2ServerRequest).stream;
+	return stream.closed || stream.destroyed;
 };
 
 /**
@@ -263,12 +300,13 @@ const createRequest = (
 	trustForwardedProto = false,
 ) => {
 	const controller = new AbortController();
-	let finished = false;
+	// Abort unless the whole response was handed to Node. Not `finish`: Node's
+	// HTTP/2 responses emit it when the client resets the stream, before
+	// anything was sent.
 	const abort = (reason?: unknown) => {
-		if (!finished) controller.abort(reason);
+		if (!res.writableEnded) controller.abort(reason);
 	};
 
-	res.once("finish", () => (finished = true));
 	res.once("close", () => abort());
 
 	const method = req.method ?? "GET";
